@@ -328,7 +328,7 @@ pub fn user_name() -> String {
 }
 
 pub mod session {
-    //! Lock, sleep, sign out, restart, shut down.
+    //! Lock, sleep, hibernate, sign out, restart, shut down.
     use windows::core::*;
     use windows::Win32::Foundation::*;
     use windows::Win32::Security::*;
@@ -361,6 +361,11 @@ pub mod session {
     pub fn sleep() {
         let _ = allow();
         std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
+    }
+    // Đưa máy vào chế độ ngủ đông, chạy ở luồng riêng để giao diện không bị chặn.
+    pub fn hibernate() {
+        let _ = allow();
+        std::thread::spawn(|| unsafe { SetSuspendState(true, false, false) });
     }
     pub fn restart() {
         let _ = allow();

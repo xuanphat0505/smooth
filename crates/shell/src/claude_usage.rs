@@ -7,7 +7,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -30,16 +30,27 @@ pub fn plan() -> Option<Plan> {
     plan
 }
 
-// Tìm chương trình Claude Code, ưu tiên bản cài riêng rồi đến bản mới nhất đi kèm extension VS Code.
+// Tìm chương trình Claude Code, ưu tiên bản cài riêng rồi đến bản đi kèm extension VS Code.
 fn program() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
-    let installed = home.join(r".local\bin\claude.exe");
+    let installed = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".local\bin\claude.exe");
     if installed.is_file() {
         return Some(installed);
     }
+    in_extension(r"resources\native-binary\claude.exe")
+}
+
+// Tìm một tệp trong extension Claude Code, lấy bản mới nhất khi có nhiều phiên bản cùng tồn tại.
+fn in_extension(file: &str) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
     let extensions = std::fs::read_dir(home.join(r".vscode\extensions")).ok()?;
-    let bundled = extensions.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("anthropic.claude-code-")).map(|e| e.path().join(r"resources\native-binary\claude.exe"));
-    bundled.filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max_by_key(|p| p.0).map(|p| p.1)
+    let found = extensions.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("anthropic.claude-code-")).map(|e| e.path().join(file));
+    found.filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max_by_key(|p| p.0).map(|p| p.1)
+}
+
+// Đường dẫn logo Claude có sẵn trong extension, chỉ tìm một lần vì được gọi mỗi khi vẽ lại.
+pub fn logo() -> Option<&'static str> {
+    static FOUND: OnceLock<Option<String>> = OnceLock::new();
+    FOUND.get_or_init(|| in_extension(r"resources\claude-logo.png").map(|p| p.to_string_lossy().into_owned())).as_deref()
 }
 
 // Chạy lệnh /usage ở chế độ ẩn và lấy toàn bộ kết quả, tắt tiến trình nếu chờ quá lâu.

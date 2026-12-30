@@ -37,6 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
     Minute,
+    /// Battery levels of Bluetooth devices, for their island.
+    Devices,
     Second,
     Stats,
     /// Something the pill shows has run out.
@@ -351,7 +353,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look, Tick::Devices] {
             a.at(t, now);
         }
         a.arrived();
@@ -672,6 +674,12 @@ impl App {
                     self.after(Tick::Github, 60 * 60_000);
                 }
             }
+            // Without the island nothing is asked, and no timer is left running.
+            Tick::Devices if self.st.cfg.bar.order.contains(&Island::Bluetooth) => {
+                let _ = self.to.net.send(net::Cmd::Devices);
+                self.after(Tick::Devices, 60_000);
+            }
+            Tick::Devices => {}
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
@@ -2178,6 +2186,9 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
+        }
+        if was.bar.order != now.bar.order {
+            self.after(Tick::Devices, 0);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);

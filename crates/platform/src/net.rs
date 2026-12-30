@@ -284,47 +284,62 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
     Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
 }
 
-fn paired() -> Vec<Bluetooth> {
+// Một mục thiết bị đã ghép đôi, kèm địa chỉ của những kết nối đang hoạt động để tìm đúng mức pin.
+struct Paired {
+    device: Bluetooth,
+    addresses: Vec<String>,
+}
+
+// Liệt kê các thiết bị đã ghép đôi khớp với bộ lọc, kèm trạng thái kết nối và địa chỉ của chúng.
+fn listed(selector: Result<HSTRING>) -> Result<Vec<Paired>> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
+    const ADDRESS: &HSTRING = h!("System.Devices.Aep.DeviceAddress");
+    let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), ADDRESS.clone()].into();
+    let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
+    Ok(all
+        .into_iter()
+        .filter_map(|d| {
+            let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
+            let address = d.Properties().ok()?.Lookup(ADDRESS).ok().and_then(|v| v.cast::<windows::Foundation::IReference<HSTRING>>().ok()?.Value().ok());
+            let addresses = address.filter(|_| on).map(|a| a.to_string()).into_iter().collect();
+            Some(Paired { device: Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None }, addresses })
+        })
+        .collect())
+}
+
+// Đọc mức pin do trình điều khiển ghi lại, mỗi mục gồm mã thiết bị của Windows và phần trăm.
+fn levels() -> Result<Vec<(String, u8)>> {
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
-    let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
-        let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
-        Ok(all
-            .into_iter()
-            .filter_map(|d| {
-                let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
-            })
-            .collect())
-    };
-    let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
-    for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
-        match out.iter_mut().find(|o| o.name == d.name) {
-            Some(o) => o.connected |= d.connected,
-            None => out.push(d),
-        }
-    }
-    // Battery levels hang on a driver-level device with a similar name.
-    if out.iter().any(|d| d.connected) {
-        let levels = || -> Result<Vec<(String, u8)>> {
-            let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone()].into();
-            let all = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &props, DeviceInformationKind::Device)?.join()?;
-            Ok(all
-                .into_iter()
-                .filter_map(|d| {
-                    let v = d.Properties().ok()?.Lookup(BATTERY).ok()?.cast::<windows::Foundation::IReference<u8>>().ok()?.Value().ok()?;
-                    Some((d.Name().ok()?.to_string(), v))
-                })
-                .collect())
-        };
-        for (name, v) in levels().unwrap_or_default() {
-            if let Some(d) = out.iter_mut().find(|d| d.connected && name.starts_with(&d.name)) {
-                d.battery = Some(v.min(100));
+    let props: windows_collections::IIterable<HSTRING> = vec![BATTERY.clone()].into();
+    let all = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &props, DeviceInformationKind::Device)?.join()?;
+    Ok(all
+        .into_iter()
+        .filter_map(|d| {
+            let v = d.Properties().ok()?.Lookup(BATTERY).ok()?.cast::<windows::Foundation::IReference<u8>>().ok()?.Value().ok()?;
+            Some((d.Id().ok()?.to_string(), v))
+        })
+        .collect())
+}
+
+// Gộp thiết bị thường và thiết bị tiết kiệm điện cùng tên thành một, rồi gắn mức pin theo địa chỉ.
+fn paired() -> Vec<Bluetooth> {
+    let mut all = listed(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
+    for p in listed(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
+        match all.iter_mut().find(|o| o.device.name == p.device.name) {
+            Some(o) => {
+                o.device.connected |= p.device.connected;
+                o.addresses.extend(p.addresses);
             }
+            None => all.push(p),
         }
     }
-    out.retain(|d| !d.name.is_empty());
+    if all.iter().any(|p| p.device.connected) {
+        let levels = levels().unwrap_or_default();
+        for p in &mut all {
+            p.device.battery = smooth_core::bluetooth::level(&p.addresses, &levels);
+        }
+    }
+    let mut out: Vec<Bluetooth> = all.into_iter().map(|p| p.device).filter(|d| !d.name.is_empty()).collect();
     out.sort_by_key(|d| (!d.connected, d.name.to_lowercase()));
     out
 }

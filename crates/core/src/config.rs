@@ -105,6 +105,7 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    Bluetooth,
 }
 
 impl Island {
@@ -116,6 +117,7 @@ impl Island {
         Island::Cpu,
         Island::Disk,
         Island::Network,
+        Island::Bluetooth,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,

@@ -79,6 +79,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
+            Island::Bluetooth => Some(s.detail.clone()),
             _ => None,
         };
     }
@@ -102,6 +103,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Bluetooth => charged(st).map(|(name, level)| format!("{name} {}", smooth_core::i18n::percent(level))).collect::<Vec<_>>().join(", "),
         _ => String::new(),
     }
 }
@@ -139,6 +141,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Bluetooth => Some(("Bluetooth".into(), Act::Toggle(What::Quick(Quick::Bluetooth)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -260,6 +263,27 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+// Lấy các thiết bị Bluetooth đang kết nối và có báo pin, giới hạn số lượng để tiện ích không quá dài.
+fn charged(st: &State) -> impl Iterator<Item = (&str, u8)> + '_ {
+    let on = st.net.bluetooth == Some(true);
+    st.net.devices.iter().filter(move |d| on && d.connected).filter_map(|d| Some((d.name.as_str(), d.battery?))).take(3)
+}
+
+// Vẽ biểu tượng Bluetooth kèm pin từng thiết bị, không chiếm chỗ khi không có thiết bị nào để hiện.
+fn bluetooth(f: &mut Flow, st: &State) {
+    let c = f.c;
+    if charged(st).next().is_none() {
+        return;
+    }
+    f.gap(12.0);
+    f.icon(g::BLUETOOTH, 15.0, c.dim);
+    for (n, (_, level)) in charged(st).enumerate() {
+        f.gap(if n == 0 { 6.0 } else { 10.0 });
+        f.sized(&smooth_core::i18n::percent(level), "88%", 13.0, 600, if level <= 20 { c.bad } else { c.text });
+    }
+    f.gap(14.0);
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -267,6 +291,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Bluetooth => return bluetooth(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);

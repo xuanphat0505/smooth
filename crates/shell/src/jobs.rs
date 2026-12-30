@@ -405,7 +405,7 @@ pub fn agents(link: &Link) {
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, ask: bool) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
         let f = claude_file();
@@ -415,6 +415,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         if cfg.claude {
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
             all.extend(app.and_then(claude_app));
+            all.extend(ask.then(crate::claude_usage::plan).flatten());
         }
         let home = cfg.codex.then(codex_home).flatten();
         let codex_since = home.as_ref().and_then(|p| age(&p.join("auth.json")));

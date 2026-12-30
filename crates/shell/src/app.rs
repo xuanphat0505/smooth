@@ -681,8 +681,10 @@ impl App {
             }
             Tick::Devices => {}
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                // Claude Code is only started for somebody who has the island to show it on.
+                let shown = self.st.cfg.bar.order.contains(&Island::Ai);
+                jobs::limits(&self.link, &self.st.cfg.ai, shown);
+                self.after(Tick::Limits, if shown { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -2168,7 +2170,7 @@ impl App {
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
-        if was.ai != now.ai {
+        if was.ai != now.ai || was.bar.order != now.bar.order {
             self.after(Tick::Limits, 0);
         }
         if now.general.updates && !was.general.updates {

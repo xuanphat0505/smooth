@@ -164,6 +164,19 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
+// Đọc hạn mức từ kết quả lệnh /usage của Claude Code, mỗi dòng là một đối tượng JSON.
+// Chỉ lấy mức phiên và mức tuần của toàn bộ tài khoản, các loại khác được bỏ qua.
+pub fn claude_usage(lines: &str, seen: i64) -> Option<Plan> {
+    let report = lines.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| v.pointer("/usage_report/rate_limits/limits")?.as_array().cloned())?;
+    let win = |kind: &str, length: i64| {
+        let w = report.iter().find(|w| w.get("kind").and_then(Value::as_str) == Some(kind))?;
+        let used = num(w, &["percent"])?.clamp(0.0, 100.0) as f32;
+        Some(Window { label: String::new(), used, resets_at: w.get("resets_at").and_then(moment).unwrap_or(0), length })
+    };
+    let windows: Vec<_> = [win("session", 5 * 3600), win("weekly_all", 7 * DAY)].into_iter().flatten().collect();
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+}
+
 /// Session files arrive in descending modification order. A later write can be
 /// unrelated to limits, so compare the readings themselves until no newer one can fit.
 pub fn newest_codex<T>(files: &[(i64, T)], signed_in: Option<i64>, read: impl Fn(&T) -> Option<Vec<u8>>) -> Option<Plan> {
@@ -303,6 +316,18 @@ mod tests {
     use super::*;
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { label: String::new(), used, resets_at, length }
+    }
+    // Dòng khởi tạo phải bị bỏ qua, còn mức phiên và mức tuần lấy đúng phần trăm và giờ đặt lại.
+    #[test]
+    fn reads_claude_usage() {
+        let lines = concat!(
+            r#"{"type":"system","subtype":"init"}"#,
+            "\n",
+            r#"{"type":"assistant","usage_report":{"rate_limits":{"limits":[{"kind":"session","percent":4,"resets_at":"1970-01-01T01:00:00+00:00"},{"kind":"weekly_all","percent":3,"resets_at":null},{"kind":"other","percent":90}]}}}"#,
+        );
+        let p = claude_usage(lines, 5).unwrap();
+        assert_eq!(p.windows, [win(4.0, 3600, 18000), win(3.0, 0, 7 * DAY)]);
+        assert_eq!(claude_usage(r#"{"usage_report":{"rate_limits":null}}"#, 5), None);
     }
     #[test]
     fn reads_claude() {
